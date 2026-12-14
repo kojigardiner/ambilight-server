@@ -256,8 +256,8 @@ Note: `ps5_status.py` shells out to `tools/ps5-wake -jP -B` (JSON output).
   `tv_creds.json` exists / is reachable; re-register if credentials are stale.
 - **Camera resolution changed:** a log line warns when `picamera2` adjusts
   `RESOLUTION`; verify `RESOLUTION` vs. the configured size.
-- **Known bug:** `src/ps5_status.py` references `sstatus` (typo for `status`) in the
-  status-comparison branch — this can raise `NameError`. Fix to `status` — NEEDS VERIFICATION.
+- **Fixed bug:** `src/ps5_status.py` previously referenced `sstatus` (typo for `status`)
+  in the status-comparison branch, which would raise `NameError`. Now corrected to `status`.
 - **Single-instance issues:** a stale `.pid/` file can block startup; `pid_utils`
   attempts to kill the stale PID, but clear `.pid/*.pid` manually if needed.
 - **Timestamps off:** ensure outbound NTP (port 123 to `us.pool.ntp.org`) is reachable.
@@ -274,8 +274,7 @@ Note: `ps5_status.py` shells out to `tools/ps5-wake -jP -B` (JSON output).
 ---
 ### Notes / assumptions
 - Items marked **NEEDS VERIFICATION** could not be confirmed from the repo alone
-  (e.g. the original `ambilight.proto` source is not in-repo, and `ps5_status.py`
-  contains a suspected `sstatus` typo bug).
+  (e.g. the original `ambilight.proto` source is not in-repo).
 - All `/home/pi/repos/ambilight-server/...` paths are hardcoded in the code and
   systemd units; adjust if the repo lives elsewhere.
 - Some comments in the codebase reference older `picamera`/`MMAL` APIs that are

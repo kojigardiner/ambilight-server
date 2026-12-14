@@ -30,7 +30,7 @@ def ps5_status():
             # skip the very first iteration
             last_status = status
             continue
-        if status != STATUS_STANDBY and sstatus != STATUS_ON:
+        if status != STATUS_STANDBY and status != STATUS_ON:
             # unrecognized status
             continue
         if status == last_status:
