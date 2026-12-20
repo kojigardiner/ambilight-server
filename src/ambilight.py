@@ -481,8 +481,11 @@ def process_and_serve(q_camera, aspect_ratio, stop_event=None):
 
 
         # Publish the exact crop the LED pipeline consumes so the WebUI can show
-        # the rectified TV view (same process: share the reference, no new work).
-        _LAST_RECTIFIED = crop
+        # the rectified TV view (same process: share the reference, no new
+        # transform). The pipeline math runs in float64 (frame * gain), so cast
+        # to uint8 -- the same values the LED path uses after apply_gamma() --
+        # because the JPEG encoder in the WebUI only accepts 8-bit images.
+        _LAST_RECTIFIED = crop.astype('uint8')
 
 
         # Resize to the LED grid size
@@ -598,15 +601,19 @@ class _SetupHandler(BaseHTTPRequestHandler):
                     else:
                         frame = None   # no cv2 / no placeholder: skip this tick
                 if frame is not None:
-                    # The published frame is BGR (from the camera); JPEG wants RGB.
-                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    ok, buf = cv2.imencode('.jpg', rgb)
-                    if ok:
-                        jpeg = buf.tobytes()
-                        self.wfile.write(b'--frame\r\n'
-                                         b'Content-Type: image/jpeg\r\n'
-                                         b'Content-Length: ' + str(len(jpeg)).encode('ascii')
-                                         + b'\r\n\r\n' + jpeg + b'\r\n')
+                    try:
+                        # The published frame is BGR (from the camera); JPEG wants RGB.
+                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        ok, buf = cv2.imencode('.jpg', rgb)
+                        if ok:
+                            jpeg = buf.tobytes()
+                            self.wfile.write(b'--frame\r\n'
+                                             b'Content-Type: image/jpeg\r\n'
+                                             b'Content-Length: ' + str(len(jpeg)).encode('ascii')
+                                             + b'\r\n\r\n' + jpeg + b'\r\n')
+                    except Exception as e:
+                        # A bad frame should skip one tick, not kill the stream.
+                        print(f'setup UI: skipping frame: {e}')
                 time.sleep(1.0 / SETUP_PREVIEW_FPS)
         except (BrokenPipeError, ConnectionError):
             pass
