@@ -144,6 +144,13 @@ class QMsgSetup:
 LIVE_STATE = None   # Manager dict: {'frame','roi','live','viewers'}  (set in start_setup_ui)
 LIVE_LOCK = None    # multiprocessing.Lock guarding LIVE_STATE (set in start_setup_ui)
 
+# The rectified (perspective-corrected + aspect-cropped) TV crop that
+# process_and_serve() is feeding to the LED pipeline. The pipeline loop and the
+# WebUI thread both run in the MAIN process, so a plain in-process reference is
+# enough: each iteration's crop is a fresh array, so a reference swap needs no
+# lock. The WebUI shows this very array -- no second transform is generated.
+_LAST_RECTIFIED = None
+
 
 _last_publish = 0.0   # throttle timestamp for preview publishes (camera process)
 
@@ -418,6 +425,7 @@ def process_and_serve(q_camera, aspect_ratio, stop_event=None):
     Kicks off the ambilight servers, then waits for frames to arrive from the 
     camera process. Processes each frame and sends it via the server.
     """
+    global _LAST_RECTIFIED
 
     _require('AmbilightServer')
     _require('proto.ambilight_pb2')
@@ -470,6 +478,11 @@ def process_and_serve(q_camera, aspect_ratio, stop_event=None):
         if aspect_ratio == 'wide':
             crop_portion = int((1 - DEFAULT_ASPECT / WIDE_ASPECT)/2 * crop.shape[0])  # amount to crop from top/bottom
             crop = crop[crop_portion:crop.shape[0]-crop_portion,:]
+
+
+        # Publish the exact crop the LED pipeline consumes so the WebUI can show
+        # the rectified TV view (same process: share the reference, no new work).
+        _LAST_RECTIFIED = crop
 
 
         # Resize to the LED grid size
@@ -542,7 +555,9 @@ class _SetupHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif self.path == '/mjpeg':
-            self._serve_mjpeg()
+            self._serve_mjpeg(lambda: _snapshot_frame()[0])
+        elif self.path == '/mjpeg_rectified':
+            self._serve_mjpeg(lambda: _LAST_RECTIFIED)
         else:
             self.send_response(404)
             self.end_headers()
@@ -554,12 +569,13 @@ class _SetupHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
-    def _serve_mjpeg(self):
-        """Stream the latest frame the camera_loop published into LIVE_STATE.
+    def _serve_mjpeg(self, get_frame):
+        """Stream frames as MJPEG, pulling each one from get_frame().
 
-        This never opens a second camera, so the live LED stream is undisturbed.
-        When no frame is available yet (camera warming up, or the TV is off and no
-        preview window is active) we send a labeled placeholder frame.
+        get_frame() returns the latest numpy BGR frame (or None). This never
+        opens a second camera and never generates new images, so the live LED
+        stream is undisturbed. When no frame is available yet (camera warming
+        up, TV off, ...) we send a labeled placeholder frame.
         """
         self.send_response(200)
         self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
@@ -568,7 +584,7 @@ class _SetupHandler(BaseHTTPRequestHandler):
         _bump_viewers(+1)
         try:
             while True:
-                frame, roi, live = _snapshot_frame()
+                frame = get_frame()
                 if frame is None:
                     if _BLANK_PREVIEW_FRAME is not None and cv2 is not None:
                         # The placeholder is rendered at a fixed 640x320 canvas
@@ -678,7 +694,8 @@ SETUP_HTML = """<!DOCTYPE html>
     body { font-family: sans-serif; margin: 0; background:#111; color:#eee; }
     h1 { font-size: 16px; padding: 8px; margin: 0; }
     #stage { position: relative; width: 100%; max-width: 640px; margin: 0 auto; }
-    #feed { width: 100%; display: block; image-rendering: pixelated; }
+    #feed, #feed2 { width: 100%; display: block; image-rendering: pixelated; }
+    .stage-label { text-align: center; font-size: 13px; color: #ccc; margin-top: 14px; }
     #overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
                touch-action: none; cursor: crosshair; }
     button { font-size: 16px; padding: 10px 14px; }
@@ -691,9 +708,14 @@ SETUP_HTML = """<!DOCTYPE html>
 <body>
   <h1>Ambilight &mdash; Camera / ROI Setup</h1>
   <div class="hint">Adjust the camera physically until the TV fills the frame, then tap its 4 corners (in any order). Then Save.</div>
+  <div class="stage-label">Camera (set the ROI here)</div>
   <div id="stage">
     <img id="feed" src="/mjpeg" alt="camera feed">
     <canvas id="overlay"></canvas>
+  </div>
+  <div class="stage-label">TV view &mdash; rectified, what the LED pipeline is consuming</div>
+  <div id="stage">
+    <img id="feed2" src="/mjpeg_rectified" alt="rectified TV view">
   </div>
   <div class="actions">
     <button id="clear">Clear ROI</button>
