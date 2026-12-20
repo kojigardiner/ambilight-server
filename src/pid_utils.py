@@ -1,6 +1,9 @@
 import os, signal
 
-PID_DIR = "/home/pi/repos/ambilight-server/.pid"
+# Resolve .pid/ relative to this repo (src/.. = repo root) instead of hardcoding
+# /home/pi/... so the module also works on dev machines; on the Pi this is the
+# same /home/pi/repos/ambilight-server/.pid directory as before.
+PID_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".pid")
 
 def check_pid(pid):        
     """ Check For the existence of a unix pid. """
@@ -28,6 +31,7 @@ def update_pid_file(pid_filename):
                 pass
     
     curr_pid = os.getpid()
+    os.makedirs(PID_DIR, exist_ok=True)
     with open(pid_filepath, 'w') as f:
         print(f"Creating file with PID {curr_pid}")
         f.write(str(curr_pid))
