@@ -83,6 +83,12 @@ FPS = 90
 DEFAULT_ASPECT = 16/9
 WIDE_ASPECT = 2.39/1
 
+# Current aspect handling of the LED pipeline, read by process_and_serve() on
+# every frame. '' = standard 16:9 (no extra crop), 'wide' = 2.39:1 (top/bottom
+# crop). Toggled at runtime by the web setup UI (POST /aspect); runtime-only,
+# resets to the default on restart.
+ASPECT_RATIO = ''
+
 # Rotation (degrees clockwise: 0/90/180/270) applied to the captured image so it
 # is presented upright. The camera was originally mounted upside-down (180);
 # after remounting it is now mounted right-side-up, so 0. NOTE: changing this
@@ -420,10 +426,14 @@ def tv_status_loop(q_tv, stop_event=None):
         time.sleep(TV_STATUS_INTERVAL_S)
     
 
-def process_and_serve(q_camera, aspect_ratio, stop_event=None):
+def process_and_serve(q_camera, stop_event=None):
     """
     Kicks off the ambilight servers, then waits for frames to arrive from the 
     camera process. Processes each frame and sends it via the server.
+
+    The aspect handling (16:9 vs 2.39:1 wide) comes from the module-level
+    ASPECT_RATIO global, so the web setup UI can toggle it at runtime (same
+    process -- no message passing needed).
     """
     global _LAST_RECTIFIED
 
@@ -475,7 +485,7 @@ def process_and_serve(q_camera, aspect_ratio, stop_event=None):
         crop = cv2.warpPerspective(frame, M, RESOLUTION)                      # 1.8ms
         # print(f"KLG,process3,{time.perf_counter()}")
 
-        if aspect_ratio == 'wide':
+        if ASPECT_RATIO == 'wide':
             crop_portion = int((1 - DEFAULT_ASPECT / WIDE_ASPECT)/2 * crop.shape[0])  # amount to crop from top/bottom
             crop = crop[crop_portion:crop.shape[0]-crop_portion,:]
 
@@ -561,6 +571,8 @@ class _SetupHandler(BaseHTTPRequestHandler):
             self._serve_mjpeg(lambda: _snapshot_frame()[0])
         elif self.path == '/mjpeg_rectified':
             self._serve_mjpeg(lambda: _LAST_RECTIFIED)
+        elif self.path == '/aspect':
+            self._send_json({'aspect': ASPECT_RATIO})
         else:
             self.send_response(404)
             self.end_headers()
@@ -568,9 +580,31 @@ class _SetupHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == '/save':
             self._serve_save()
+        elif self.path == '/aspect':
+            self._serve_aspect()
         else:
             self.send_response(404)
             self.end_headers()
+
+    def _serve_aspect(self):
+        """Toggle the LED pipeline's aspect handling at runtime."""
+        global ASPECT_RATIO
+        length = int(self.headers.get('Content-Length', 0))
+        raw = self.rfile.read(length)
+        try:
+            val = json.loads(raw.decode('utf-8'))['aspect']
+        except Exception as e:
+            self._send_json({'error': f'bad aspect: {e}'}, 400)
+            return
+        if val in ('wide', '2.39', '2.39:1'):
+            ASPECT_RATIO = 'wide'
+        elif val in ('', 'default', '16:9', '16x9'):
+            ASPECT_RATIO = ''
+        else:
+            self._send_json({'error': "aspect must be 'wide' or 'default'"}, 400)
+            return
+        print(f"setup UI: aspect ratio -> {ASPECT_RATIO!r}")
+        self._send_json({'aspect': ASPECT_RATIO})
 
     def _serve_mjpeg(self, get_frame):
         """Stream frames as MJPEG, pulling each one from get_frame().
@@ -707,6 +741,8 @@ SETUP_HTML = """<!DOCTYPE html>
                touch-action: none; cursor: crosshair; }
     button { font-size: 16px; padding: 10px 14px; }
     .actions { text-align: center; margin: 12px 0; }
+    .aspect { text-align: center; font-size: 15px; margin: 4px 0 12px; color: #ddd; }
+    .aspect label { margin: 0 8px; cursor: pointer; }
     #status { text-align:center; font-size: 13px; color:#9f9; }
     #info { text-align:center; font-size: 12px; color:#888; padding: 8px; }
     .hint { text-align:center; color:#aaa; font-size:12px; padding: 4px 8px 12px; }
@@ -727,6 +763,10 @@ SETUP_HTML = """<!DOCTYPE html>
   <div class="actions">
     <button id="clear">Clear ROI</button>
     <button id="save">Save</button>
+  </div>
+  <div class="aspect">Aspect:
+    <label><input type="radio" name="aspect" value="default"> 16:9</label>
+    <label><input type="radio" name="aspect" value="wide"> Wide 2.39:1</label>
   </div>
   <div id="status"></div>
   <div id="info"></div>
@@ -783,6 +823,24 @@ SETUP_HTML = """<!DOCTYPE html>
         .then(d => { document.getElementById('status').textContent = 'Saved ROI: ' + JSON.stringify(d.roi); })
         .catch(e => alert('Save failed: ' + e));
     };
+    // Aspect ratio: show the current server-side setting, toggle on tap.
+    function setAspect(a) {
+      const r = document.querySelector('input[name=aspect][value="' + a + '"]');
+      if (r) r.checked = true;
+    }
+    fetch('/aspect')
+      .then(r => r.json())
+      .then(d => setAspect(d.aspect === 'wide' ? 'wide' : 'default'))
+      .catch(() => setAspect('default'));
+    document.querySelectorAll('input[name=aspect]').forEach(r => {
+      r.addEventListener('change', () => {
+        fetch('/aspect', { method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({aspect: r.value}) })
+          .then(x => x.json())
+          .then(d => { document.getElementById('status').textContent = 'Aspect: ' + (d.aspect === 'wide' ? 'Wide 2.39:1' : '16:9'); })
+          .catch(e => alert('Aspect change failed: ' + e));
+      });
+    });
     updateStatus();
   </script>
 </body>
@@ -855,7 +913,7 @@ def ambilight():
     tv_status_process = Process(target=tv_status_loop, args=(q_tv, stop_event))
     tv_status_process.start()
 
-    process_and_serve(q_camera, "", stop_event)
+    process_and_serve(q_camera, stop_event)
 
     # Cleanly stop the child loops and the embedded web server.
     stop_event.set()
