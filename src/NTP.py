@@ -10,34 +10,34 @@ NTP_REQUEST_DATA = b'\x23' + 47 * b'\0' # version 4, client
 '''
 Returns the time since epoch from an NTP server. Defaults to the US pool.
 '''
-def get_ntp_time_ms(addr=US_POOL_NTP_ADDR):
-    client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    
-    try:
-        client.sendto(NTP_REQUEST_DATA, (addr, NTP_PORT))
-    except (socket.timeout):
-        print("NTP socket send timeout")
-        return None
-    except:
-        print("Failed NTP socket send")
-        return None
+def get_ntp_time_ms(addr=US_POOL_NTP_ADDR, timeout_s=5.0):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(timeout_s)
 
-    buf_size = 1024
+        try:
+            client.sendto(NTP_REQUEST_DATA, (addr, NTP_PORT))
+        except (socket.timeout):
+            print("NTP socket send timeout")
+            return None
+        except:
+            print("Failed NTP socket send")
+            return None
 
-    try:
-        data, address = client.recvfrom(buf_size)
-        if data:
-            encoded_transmit_timestamp = data[40:48]
-            seconds, fraction = struct.unpack("!II", encoded_transmit_timestamp)
-            seconds -= REF_TIME_1970
-            milliseconds = int(round((seconds + fraction / (2**32))*1000))
-            return milliseconds
-    except (socket.timeout):
-      print("NTP socket read timeout")
-    except:
-        print("Failed NTP socket read")
+        buf_size = 1024
 
-        
+        try:
+            data, address = client.recvfrom(buf_size)
+            if data:
+                encoded_transmit_timestamp = data[40:48]
+                seconds, fraction = struct.unpack("!II", encoded_transmit_timestamp)
+                seconds -= REF_TIME_1970
+                milliseconds = int(round((seconds + fraction / (2**32))*1000))
+                return milliseconds
+        except (socket.timeout):
+            print("NTP socket read timeout")
+        except:
+            print("Failed NTP socket read")
+
     return None
     
 

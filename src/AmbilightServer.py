@@ -67,20 +67,18 @@ class AmbilightServer:
       latest_ntp_time_ms = NTP.get_ntp_time_ms()
       
       if latest_ntp_time_ms:
-        self.ntp_lock.acquire()
-        self.ntp_time_ms = latest_ntp_time_ms
-        self.perf_counter_at_last_ntp = time.perf_counter()
-        self.ntp_lock.release()
+        with self.ntp_lock:
+          self.ntp_time_ms = latest_ntp_time_ms
+          self.perf_counter_at_last_ntp = time.perf_counter()
 
-      time.sleep(self.NTP_PERIOD_MS)
+      time.sleep(self.NTP_PERIOD_MS / 1000)
 
   '''
   Returns the current time
   '''
   def get_time_ms(self):
-    self.ntp_lock.acquire()
-    timestamp = int(round(self.ntp_time_ms + (time.perf_counter() - self.perf_counter_at_last_ntp)*1000))
-    self.ntp_lock.release()
+    with self.ntp_lock:
+      timestamp = int(round(self.ntp_time_ms + (time.perf_counter() - self.perf_counter_at_last_ntp)*1000))
     
     return timestamp
 
@@ -114,9 +112,8 @@ class AmbilightServer:
             print(f"Adding client {client_ip}:{client_port}")
             
             timestamp = self.get_time_ms()
-            self.client_lock.acquire()
-            self.clients[self.addr_to_str((client_ip, client_port))] = Client(message.config, timestamp)
-            self.client_lock.release()
+            with self.client_lock:
+              self.clients[self.addr_to_str((client_ip, client_port))] = Client(message.config, timestamp)
 
             print("Sending config ack")
             self.send(ambilight_pb2.MessageType.ACK_DISCOVERY, (client_ip, client_port))
@@ -129,9 +126,11 @@ class AmbilightServer:
             
             # update last_seen
             last_seen = self.get_time_ms()
-            self.client_lock.acquire()
-            self.clients[self.addr_to_str((client_ip, client_port))].last_seen = last_seen
-            self.client_lock.release()
+            client_key = self.addr_to_str((client_ip, client_port))
+            with self.client_lock:
+              client = self.clients.get(client_key)
+              if client is not None:
+                client.last_seen = last_seen
       except (socket.timeout):
         print("Discovery socket read timeout")
       except:
@@ -146,14 +145,13 @@ class AmbilightServer:
     while True:
       cur_time_ms = self.get_time_ms()
       to_remove = []
-      self.client_lock.acquire()
-      for client_name, client in self.clients.items():
-        if (cur_time_ms - client.last_seen) > self.client_heartbeat_timeout_ms:
-          print(f"Missed heartbeats, removing {client.config.ipv4}:{client.config.port}")
-          to_remove.append(client_name)
-      for client_name in to_remove:
-        del self.clients[client_name]
-      self.client_lock.release()
+      with self.client_lock:
+        for client_name, client in self.clients.items():
+          if (cur_time_ms - client.last_seen) > self.client_heartbeat_timeout_ms:
+            print(f"Missed heartbeats, removing {client.config.ipv4}:{client.config.port}")
+            to_remove.append(client_name)
+        for client_name in to_remove:
+          del self.clients[client_name]
       time.sleep(self.client_heartbeat_timeout_ms / 1000)
 
   '''
@@ -188,10 +186,9 @@ class AmbilightServer:
       message.data.led_data = payload
 
     if to_client == self.ALL_CLIENTS:
-      self.client_lock.acquire()
-      for _, client in self.clients.items():
-        self.send_message_with_timestamp(message, (client.config.ipv4, client.config.port))
-      self.client_lock.release()
+      with self.client_lock:
+        for _, client in self.clients.items():
+          self.send_message_with_timestamp(message, (client.config.ipv4, client.config.port))
     else:
       self.send_message_with_timestamp(message, to_client)
     
